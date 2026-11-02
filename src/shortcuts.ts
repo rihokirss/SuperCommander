@@ -77,6 +77,14 @@ export function shortcutGroups(t: Text) {
       ],
     },
     {
+      title: t.terminal,
+      items: [
+        ["Ctrl+C", t.terminalCopyOrInterrupt],
+        ["Ctrl+Shift+C / Ctrl+Insert", t.terminalCopySelection],
+        ["Esc", t.terminalClearSelection],
+      ],
+    },
+    {
       title: t.rename,
       items: [
         ["F5 / Ctrl+R", t.refresh],

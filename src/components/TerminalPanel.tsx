@@ -62,6 +62,7 @@ export function TerminalPanel({
   const panel = useRef<HTMLElement>(null);
   const resizeStart = useRef<{ y: number; height: number } | null>(null);
   const [error, setError] = useState("");
+  const [copyError, setCopyError] = useState("");
   const [syncStatus, setSyncStatus] = useState<TerminalSyncStatus>("waiting");
   const instance = useRef<Terminal | null>(null);
   const focusedRequest = useRef<number | null>(null);
@@ -171,16 +172,43 @@ export function TerminalPanel({
     const markerTimeout = window.setTimeout(() => {
       if (!disposed && !seenPrompt) follow.unsupported();
     }, 12000);
-    term.attachCustomKeyEventHandler(
-      (event) =>
-        !(
-          event.ctrlKey &&
-          (event.key.toLowerCase() === "o" ||
-            (!event.altKey && event.key.toLowerCase() === "j") ||
-            event.key === "`" ||
-            event.code === "Backquote")
-        ),
-    );
+    term.attachCustomKeyEventHandler((event) => {
+      const key = event.key.toLowerCase();
+      const copy =
+        event.ctrlKey && !event.altKey && !event.metaKey &&
+        (key === "c" || (!event.shiftKey && event.key === "Insert"));
+      if (copy && (term.hasSelection() || (event.shiftKey && key === "c"))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "keydown" && !event.repeat) {
+          const text = term.getSelection();
+          if (text) {
+            setCopyError("");
+            command("write_clipboard_text", { text }).catch((e) => {
+              if (!disposed) setCopyError(String(e));
+            });
+          }
+        }
+        // Keep the selection so holding Ctrl+C cannot start sending interrupts.
+        return false;
+      }
+      if (
+        event.type === "keydown" && event.key === "Escape" &&
+        !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && term.hasSelection()
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        term.clearSelection();
+        return false;
+      }
+      return !(
+        event.ctrlKey &&
+        (key === "o" ||
+          (!event.altKey && key === "j") ||
+          event.key === "`" ||
+          event.code === "Backquote")
+      );
+    });
     term.loadAddon(fit);
     term.open(element.current);
     fit.fit();
@@ -435,6 +463,11 @@ export function TerminalPanel({
       {error && (
         <div className="inline-error">
           {t.terminalError} {error}
+        </div>
+      )}
+      {copyError && (
+        <div className="inline-error" role="alert">
+          {t.terminalCopyFailed} {copyError}
         </div>
       )}
     </section>

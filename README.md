@@ -6,11 +6,11 @@ Browse local drives, UNC paths, ZIP archives and SSH/SFTP servers. Work with fam
 
 ## Download
 
-The latest release is **[SuperCommander 0.4.8](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.8)**.
+The latest release is **[SuperCommander 0.4.9](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.9)**.
 
-- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.8/SuperCommander_0.4.8_x64-setup.exe) — recommended.
-- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.8/SuperCommander_0.4.8_x64_portable.exe) — requires WebView2.
-- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.8/SHA256SUMS.txt).
+- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.9/SuperCommander_0.4.9_x64-setup.exe) — recommended.
+- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.9/SuperCommander_0.4.9_x64_portable.exe) — requires WebView2.
+- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.9/SHA256SUMS.txt).
 
 ## Screenshots
 
@@ -80,7 +80,7 @@ npm run build:windows
 `cargo-xwin` downloads the Windows SDK and CRT. Outputs:
 
 - `target/x86_64-pc-windows-msvc/release/supercommander.exe`
-- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.8_x64-setup.exe`
+- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.9_x64-setup.exe`
 
 A successful cross-build does not replace testing the application on Windows.
 
@@ -309,6 +309,8 @@ The catalog resolves concrete aliases, Host patterns, first-value-wins defaults,
 `Match`, `ProxyJump` and `ProxyCommand` are preserved but not executed; affected connections are marked unsupported. Shared multi-alias blocks and aliases defined in included files can be edited in the config text editor.
 
 ### Server shells
+
+**Ctrl+C** copies selected terminal text; when nothing is selected, it interrupts the running command. **Ctrl+Shift+C** and **Ctrl+Insert** also copy a selection. Copying keeps the selection highlighted, and **Esc** clears it. Clipboard errors leave the shell running so copying can be retried. This applies to local and SSH terminals, both docked and full screen.
 
 **Ctrl+J** shows or hides the docked terminal and works with Estonian keyboard layouts; **Ctrl+O** switches between the full terminal and file panels. The terminal has independent tabs; **+** or **Ctrl+Shift+J** opens another shell in the active pane's folder, and each tab has its own close button. Local panes use PowerShell 7, falling back to Windows PowerShell. SSH panes open the server's interactive shell with a PTY through the existing authenticated SSH connection. Switching between local and SSH panes selects a matching shell or opens one when needed. Shell sessions survive Ctrl+O toggling. The docked terminal remembers whether it was open, and opens a fresh shell in the active pane’s folder after restarting the app. SSH integration is loaded from a private per-session startup file before the first prompt, without pasting initialization code into the terminal or changing user profile files. The temporary files are removed after startup.
 
