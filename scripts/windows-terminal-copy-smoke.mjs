@@ -126,6 +126,13 @@ try {
   await expect.poll(clipboard).toBe("SC_COPY_RETRY");
   await expect(terminal().getByRole("alert")).toHaveCount(0);
   console.log("PASS clipboard errors can be retried without sending Ctrl+C to the shell");
+} catch (error) {
+  console.error("Copy test state:", await page.evaluate(() => ({
+    copies: window.__scCopyTest?.copies,
+    interrupts: window.__scCopyTest?.writes.filter((data) => data.includes("\x03")).length,
+    selection: document.querySelectorAll(".terminal-panel:not([hidden]) .xterm-selection > div").length,
+  })).catch(() => "unavailable"));
+  throw error;
 } finally {
   await instance.close();
 }

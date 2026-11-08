@@ -158,6 +158,7 @@ p {
   min-height: 16px;
 }
 .terminal-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
 }
@@ -1762,6 +1763,44 @@ p {
   line-height: 1.6;
   overflow-wrap: anywhere;
   margin: 12px 0;
+}
+.terminal-ended {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.terminal-ended > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.terminal-ended small {
+  display: block;
+  color: var(--muted);
+}
+.terminal-ended > button {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+.terminal-copy-error {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  right: 6px;
+  z-index: 1;
+  margin: 0;
+  padding: 7px 10px;
+  background: var(--opaque-panel);
+  pointer-events: none;
 }
 .helper {
   font-size: 10px;

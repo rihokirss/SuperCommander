@@ -37,6 +37,8 @@ await new Promise((resolve) => web.listen(0, "127.0.0.1", resolve));
 const targetPort = web.address().port;
 const remotePath = path.join(directory, "files");
 await fs.mkdir(remotePath);
+await fs.mkdir(path.join(remotePath, "First remote"));
+await fs.mkdir(path.join(remotePath, "O'Brien remote"));
 await fs.writeFile(
   path.join(remotePath, "remote-only.txt"),
   "A file from the SSH server",
@@ -44,7 +46,7 @@ await fs.writeFile(
 const config = path.join(directory, "sshd_config");
 await fs.writeFile(
   config,
-  `Port ${port}\nListenAddress 127.0.0.1\nHostKey ${hostKey}\nPidFile ${directory}/sshd.pid\nAuthorizedKeysFile ${clientKey}.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nAllowUsers ${username}\nSubsystem sftp internal-sftp\nLogLevel ERROR\n`,
+  `Port ${port}\nListenAddress 127.0.0.1\nHostKey ${hostKey}\nPidFile ${directory}/sshd.pid\nAuthorizedKeysFile ${clientKey}.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nAllowUsers ${username}\nSubsystem sftp internal-sftp\nLogLevel ERROR\nSetEnv HISTFILE=${directory}/shell-history\n`,
 );
 const server = spawn("/usr/sbin/sshd", ["-D", "-e", "-f", config], {
   stdio: ["ignore", "ignore", "inherit"],

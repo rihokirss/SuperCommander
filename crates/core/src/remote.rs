@@ -219,6 +219,24 @@ impl RemoteFs {
     pub fn profile(&self) -> &SftpProfile {
         &self.profile
     }
+    pub fn is_connected(&self) -> bool {
+        !self._ssh.is_closed()
+    }
+    pub async fn check_connection(&self) -> bool {
+        self.is_connected()
+            && tokio::time::timeout(Duration::from_secs(5), self.sftp.canonicalize("."))
+                .await
+                .is_ok_and(|result| result.is_ok())
+    }
+    pub fn terminal_running(&self, id: &str) -> bool {
+        self.is_connected()
+            && self
+                .terminals
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|terminal| !terminal.task.is_finished())
+    }
     pub async fn open_terminal(
         &self,
         output: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
@@ -495,11 +513,14 @@ impl RemoteFs {
         let session = self.terminals.lock().unwrap().remove(id);
         if let Some(session) = session {
             session.task.abort();
-            let _ = session.writer.close().await;
             let files = { session.startup.lock().unwrap().take() };
-            if let Some(files) = files {
-                Self::cleanup_shell(&self.sftp, files).await;
-            }
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                let _ = session.writer.close().await;
+                if let Some(files) = files {
+                    Self::cleanup_shell(&self.sftp, files).await;
+                }
+            })
+            .await;
         }
         Ok(())
     }
@@ -595,19 +616,34 @@ impl RemoteFs {
         Ok(())
     }
     pub async fn close(&self) -> Result<()> {
-        let terminals: Vec<_> = self.terminals.lock().unwrap().keys().cloned().collect();
-        for id in terminals {
-            self.close_terminal(&id).await?;
+        // Release local listeners and reader tasks before any network cleanup:
+        // a dead transport must not hold up reconnecting or keep ports occupied.
+        let forwards = std::mem::take(&mut *self.forwards.lock().unwrap());
+        for forward in forwards.values() {
+            forward.task.abort();
         }
-        let ids: Vec<_> = self.forwards.lock().unwrap().keys().cloned().collect();
-        for id in ids {
-            self.stop_forward(&id).await?;
+        for (_, forward) in forwards {
+            let _ = forward.task.await;
         }
-        let _ = self.sftp.close().await;
-        let _ = self
-            ._ssh
-            .disconnect(russh::Disconnect::ByApplication, "Connection closed", "en")
-            .await;
+        let terminals = std::mem::take(&mut *self.terminals.lock().unwrap());
+        for terminal in terminals.values() {
+            terminal.task.abort();
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            for (_, terminal) in terminals {
+                let _ = terminal.writer.close().await;
+                let files = { terminal.startup.lock().unwrap().take() };
+                if let Some(files) = files {
+                    Self::cleanup_shell(&self.sftp, files).await;
+                }
+            }
+            let _ = self.sftp.close().await;
+            let _ = self
+                ._ssh
+                .disconnect(russh::Disconnect::ByApplication, "Connection closed", "en")
+                .await;
+        })
+        .await;
         Ok(())
     }
     fn entry(&self, path: String, name: String, meta: russh_sftp::client::fs::Metadata) -> Entry {

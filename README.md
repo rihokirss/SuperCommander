@@ -6,11 +6,11 @@ Browse local drives, UNC paths, ZIP archives and SSH/SFTP servers. Work with fam
 
 ## Download
 
-The latest release is **[SuperCommander 0.4.9](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.9)**.
+The latest release is **[SuperCommander 0.4.10](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.10)**.
 
-- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.9/SuperCommander_0.4.9_x64-setup.exe) — recommended.
-- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.9/SuperCommander_0.4.9_x64_portable.exe) — requires WebView2.
-- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.9/SHA256SUMS.txt).
+- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.10/SuperCommander_0.4.10_x64-setup.exe) — recommended.
+- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.10/SuperCommander_0.4.10_x64_portable.exe) — requires WebView2.
+- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.10/SHA256SUMS.txt).
 
 ## Screenshots
 
@@ -80,7 +80,7 @@ npm run build:windows
 `cargo-xwin` downloads the Windows SDK and CRT. Outputs:
 
 - `target/x86_64-pc-windows-msvc/release/supercommander.exe`
-- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.9_x64-setup.exe`
+- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.10_x64-setup.exe`
 
 A successful cross-build does not replace testing the application on Windows.
 
@@ -312,6 +312,8 @@ The catalog resolves concrete aliases, Host patterns, first-value-wins defaults,
 
 **Ctrl+C** copies selected terminal text; when nothing is selected, it interrupts the running command. **Ctrl+Shift+C** and **Ctrl+Insert** also copy a selection. Copying keeps the selection highlighted, and **Esc** clears it. Clipboard errors leave the shell running so copying can be retried. This applies to local and SSH terminals, both docked and full screen.
 
+If an SSH shell exits or the connection drops, the terminal keeps its output and shows **Reconnect SSH**. A finished shell reopens on the existing connection; a lost connection signs in again using the saved profile and restores its terminal tabs and remembered tunnels. Pane folders stay in place and reload after reconnection. Selecting the connection in the sidebar also checks for a stale connection and reconnects when needed. Connection details are requested only if sign-in fails or the server key needs approval. Commands that were running are not replayed.
+
 **Ctrl+J** shows or hides the docked terminal and works with Estonian keyboard layouts; **Ctrl+O** switches between the full terminal and file panels. The terminal has independent tabs; **+** or **Ctrl+Shift+J** opens another shell in the active pane's folder, and each tab has its own close button. Local panes use PowerShell 7, falling back to Windows PowerShell. SSH panes open the server's interactive shell with a PTY through the existing authenticated SSH connection. Switching between local and SSH panes selects a matching shell or opens one when needed. Shell sessions survive Ctrl+O toggling. The docked terminal remembers whether it was open, and opens a fresh shell in the active pane’s folder after restarting the app. SSH integration is loaded from a private per-session startup file before the first prompt, without pasting initialization code into the terminal or changing user profile files. The temporary files are removed after startup.
 
 Minimizing keeps the window in the Windows taskbar. Launching the app again restores and focuses the existing window, preserving its shell sessions; separate `SUPERCOMMANDER_DATA_DIR` profiles remain independent.
@@ -376,6 +378,8 @@ The test starts an isolated loopback server with temporary keys and verifies hos
 Run `node scripts/windows-smoke.mjs [path-to-supercommander.exe]` with **Windows Node**. It launches an owned test process on port 9224 with separate settings and WebView data, exercises real Rust IPC, file operations, editor saves, previews, the recycle bin and PowerShell/ConPTY, and removes its own process and temporary files afterward. It refuses to attach to an existing debugging endpoint. The default executable is `target/release/supercommander.exe`. Use `SC_SCREENSHOT` to choose the final diagnostic screenshot path.
 
 To include SSH UI checks, first run `node scripts/sftp-fixture.mjs` in WSL. This creates a temporary loopback SSH server and test keys. The Windows smoke test edits only a temporary SSH config, transfers files both ways, edits a remote file, exercises the server shell, and saves and reopens multiple forwards. It closes its own SSH sessions afterward. Stop the fixture with Ctrl+C to remove its keys and files.
+
+With that fixture running, `node scripts/windows-ssh-reconnect-smoke.mjs [path-to-supercommander.exe]` (Windows Node) checks shell exit, real SSH transport loss, reconnecting terminal tabs and remembered tunnels, preserving both pane folders and keyboard focus, failed sign-in and sidebar reconnection. It disconnects only its own loopback sessions.
 
 Generate public design screenshots from the running Vite preview with `node scripts/screenshots.mjs`. Only fictional sample data is used. The native Windows smoke test captures the forwarding dialog against its local test server.
 

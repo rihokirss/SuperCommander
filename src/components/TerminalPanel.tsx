@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { TerminalSquare, X, Plus, Maximize2, Minimize2 } from "lucide-react";
+import { TerminalSquare, X, Plus, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { command, desktop } from "../api";
 import { IconButton } from "./Primitives";
 import { TerminalSync, type TerminalSyncStatus } from "../terminalSync";
@@ -14,6 +14,7 @@ export type TerminalTab = {
   source: string;
   path: string;
   label: string;
+  generation?: number;
 };
 export function TerminalPanel({
   path,
@@ -23,6 +24,9 @@ export function TerminalPanel({
   tabs,
   activeTab,
   focusRequest,
+  generation,
+  reconnecting,
+  onReconnect,
   onSelectTab,
   onNewTab,
   onCloseTab,
@@ -44,6 +48,9 @@ export function TerminalPanel({
   tabs: TerminalTab[];
   activeTab: string;
   focusRequest: number | null;
+  generation: number;
+  reconnecting: boolean;
+  onReconnect: () => void;
   onSelectTab: (id: string, focus?: boolean) => void;
   onNewTab: () => void;
   onCloseTab: (id: string) => void;
@@ -62,12 +69,14 @@ export function TerminalPanel({
   const panel = useRef<HTMLElement>(null);
   const resizeStart = useRef<{ y: number; height: number } | null>(null);
   const [error, setError] = useState("");
+  const [ended, setEnded] = useState(false);
   const [copyError, setCopyError] = useState("");
   const [syncStatus, setSyncStatus] = useState<TerminalSyncStatus>("waiting");
   const instance = useRef<Terminal | null>(null);
   const focusedRequest = useRef<number | null>(null);
   const sync = useRef<TerminalSync | null>(null);
   const target = useRef(syncPath);
+  const lastDirectory = useRef(path);
   target.current = syncPath;
   const directoryChanged = useRef(onDirectoryChange);
   directoryChanged.current = onDirectoryChange;
@@ -107,20 +116,40 @@ export function TerminalPanel({
     if (!element.current || !desktop) return;
     let id: string | undefined;
     let disposed = false;
+    let stopped = false;
+    let statusTimer: number | undefined;
+    setEnded(false);
+    setError("");
+    setCopyError("");
+    setSyncStatus("waiting");
     let pendingInput = "";
     let writeQueue = Promise.resolve();
     const marker = crypto.randomUUID().replaceAll("-", "");
+    function stop(detail = "") {
+      if (disposed || stopped) return;
+      stopped = true;
+      pendingInput = "";
+      window.clearTimeout(statusTimer);
+      window.clearTimeout(markerTimeout);
+      term.options.disableStdin = true;
+      setEnded(true);
+      setError(detail);
+    }
     function send(data: string) {
+      if (disposed || stopped) return;
       if (!id) {
         pendingInput += data;
         return;
       }
       const session = id;
       writeQueue = writeQueue
-        .then(() => command("terminal_write", { source, id: session, data }))
+        .then(() => {
+          if (!disposed && !stopped)
+            return command("terminal_write", { source, id: session, data });
+        })
         .then(() => {})
         .catch((e) => {
-          if (!disposed) setError(String(e));
+          stop(String(e));
         });
     }
     const term = new Terminal({
@@ -147,7 +176,7 @@ export function TerminalPanel({
       send(data);
     }, setSyncStatus, marker, (cwd) => directoryChanged.current(cwd));
     sync.current = follow;
-    follow.setTarget(target.current);
+    follow.setTarget(target.current || lastDirectory.current);
     let seenPrompt = false;
     const promptMarker = term.parser.registerOscHandler(633, (data) => {
       const prefix = `SC:${marker}:`;
@@ -162,6 +191,7 @@ export function TerminalPanel({
           value.charCodeAt(0),
         );
         const cwd = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        lastDirectory.current = cwd;
         seenPrompt = true;
         follow.prompt(cwd);
       } catch {
@@ -219,7 +249,21 @@ export function TerminalPanel({
         if (output?.length) term.write(output);
       }
     };
-    command<string>("terminal_open", { source, path, channel, marker })
+    async function checkStatus() {
+      if (disposed || stopped || !id || source === "local") return;
+      try {
+        const status = await command<{ connected: boolean; terminalRunning: boolean }>(
+          "ssh_status", { source, terminal: id },
+        );
+        if (!status.connected || !status.terminalRunning) stop();
+      } catch (e) {
+        stop(String(e));
+      }
+      if (!disposed && !stopped) statusTimer = window.setTimeout(checkStatus, 3000);
+    }
+    command<string>("terminal_open", {
+      source, path: target.current || lastDirectory.current, channel, marker,
+    })
       .then((session) => {
         if (disposed) {
           command("terminal_close", { source, id: session }).catch(() => {});
@@ -231,14 +275,15 @@ export function TerminalPanel({
           id,
           rows: term.rows,
           cols: term.cols,
-        }).catch((e) => setError(String(e)));
+        }).catch((e) => stop(String(e)));
         if (pendingInput) {
           send(pendingInput);
           pendingInput = "";
         }
+        statusTimer = window.setTimeout(checkStatus, 1000);
       })
       .catch((e) => {
-        if (!disposed) setError(String(e));
+        stop(String(e));
       });
     const keyInput = term.onKey(({ key }) => {
       showBufferedOutput();
@@ -263,7 +308,7 @@ export function TerminalPanel({
     const observer = new ResizeObserver(() => {
       if (!element.current?.offsetHeight) return;
       fit.fit();
-      if (id)
+      if (id && !stopped)
         command("terminal_resize", {
           source,
           id,
@@ -275,6 +320,7 @@ export function TerminalPanel({
     return () => {
       disposed = true;
       window.clearTimeout(markerTimeout);
+      window.clearTimeout(statusTimer);
       window.clearTimeout(echoTimeout);
       promptMarker.dispose();
       observer.disconnect();
@@ -287,7 +333,7 @@ export function TerminalPanel({
       sync.current = null;
       if (id) command("terminal_close", { source, id }).catch(() => {});
     };
-  }, [path, source]);
+  }, [path, source, generation]);
   useEffect(() => {
     sync.current?.setTarget(syncPath);
   }, [syncPath]);
@@ -296,7 +342,7 @@ export function TerminalPanel({
     if (hidden || focusRequest === null || focusRequest === focusedRequest.current) return;
     focusedRequest.current = focusRequest;
     instance.current?.focus();
-  }, [hidden, focusRequest]);
+  }, [hidden, focusRequest, generation]);
   return (
     <section
       ref={panel}
@@ -416,12 +462,12 @@ export function TerminalPanel({
           </IconButton>
         </div>
         <div className="terminal-controls">
-          {desktop && !syncPath && (
+          {desktop && !ended && !syncPath && (
             <small className="terminal-sync-status" data-tooltip={t.terminalDifferentSource}>
               {t.terminalDifferentSource}
             </small>
           )}
-          {desktop && syncPath && syncStatus !== "synced" && (
+          {desktop && !ended && syncPath && syncStatus !== "synced" && (
             <small
               className="terminal-sync-status"
               data-tooltip={
@@ -460,13 +506,19 @@ export function TerminalPanel({
       ) : (
         <div ref={element} className="terminal-mount" />
       )}
-      {error && (
-        <div className="inline-error">
-          {t.terminalError} {error}
+      {(ended || error) && (
+        <div className="terminal-ended" role="status">
+          <span>{t.terminalError}{error && <small>{error}</small>}</span>
+          {source !== "local" && (
+            <button className="secondary" disabled={reconnecting} onClick={onReconnect}>
+              <RefreshCw size={13} className={reconnecting ? "spin" : undefined} />
+              {reconnecting ? t.sshReconnecting : t.sshReconnect}
+            </button>
+          )}
         </div>
       )}
       {copyError && (
-        <div className="inline-error" role="alert">
+        <div className="inline-error terminal-copy-error" role="alert">
           {t.terminalCopyFailed} {copyError}
         </div>
       )}

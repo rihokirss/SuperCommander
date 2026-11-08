@@ -1120,6 +1120,7 @@ async fn connect_sftp(
             .await?;
         }
         let id = format!("sftp:{}", profile.id);
+        let _guard = state.forward_lock.lock().await;
         let previous = state.connections.lock().unwrap().remove(&id);
         if let Some(previous) = previous {
             let _ = previous.close().await;
@@ -1130,7 +1131,6 @@ async fn connect_sftp(
             blocking(move || core::forward_settings::Store::application()?.list(&profile)).await;
         match saved {
             Ok(forwards) => {
-                let _guard = state.forward_lock.lock().await;
                 for forward in forwards {
                     if let Err(e) = fs
                         .start_forward(forward.local_port, forward.remote_host, forward.remote_port)
@@ -1148,7 +1148,26 @@ async fn connect_sftp(
     Ok(result)
 }
 #[tauri::command]
+async fn ssh_status(
+    state: State<'_, AppState>,
+    source: String,
+    terminal: Option<String>,
+    probe: Option<bool>,
+) -> Reply<serde_json::Value> {
+    let connection = state.connections.lock().unwrap().get(&source).cloned();
+    let connected = match &connection {
+        Some(connection) if probe.unwrap_or(false) => connection.check_connection().await,
+        Some(connection) => connection.is_connected(),
+        None => false,
+    };
+    Ok(serde_json::json!({
+        "connected": connected,
+        "terminalRunning": terminal.map(|id| connected && connection.as_ref().is_some_and(|c| c.terminal_running(&id))),
+    }))
+}
+#[tauri::command]
 async fn disconnect_sftp(state: State<'_, AppState>, source: String) -> Reply<()> {
+    let _guard = state.forward_lock.lock().await;
     state.connections.lock().unwrap().remove(&source);
     let sources = state.sources.clone();
     blocking(move || sources.disconnect(&source)).await
@@ -1419,6 +1438,7 @@ pub fn run() {
             save_document,
             save_settings,
             connect_sftp,
+            ssh_status,
             disconnect_sftp,
             forget_secret,
             terminal_open,

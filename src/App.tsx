@@ -127,6 +127,7 @@ type Dialog =
       destination?: { pane: number; path: string };
       initialError?: string;
       initialFingerprint?: string;
+      navigateOnConnect?: boolean;
     }
   | { kind: "sshConfig"; add?: boolean }
   | { kind: "forward"; source: string; title: string }
@@ -1964,12 +1965,36 @@ export function App() {
         : s,
     );
     remoteHomes.current.set(`sftp:${profile.id}`, path);
+    restartTerminals(`sftp:${profile.id}`);
+    setRefresh((value) => value + 1);
     if (navigateOnConnect)
       navigate(
         { source: `sftp:${profile.id}`, path: destination?.path || path },
         destination?.pane ?? activeRef.current,
       );
     notify(t.connectionSaved);
+  }
+  function restartTerminals(source: string, id?: string) {
+    terminalsRef.current = terminalsRef.current.map((tab) =>
+      tab.source === source && (!id || tab.id === id)
+        ? { ...tab, generation: (tab.generation || 0) + 1 }
+        : tab,
+    );
+    setTerminals(terminalsRef.current);
+    // A completed connection must not steal focus from a pane the user moved to.
+    const panel = document.activeElement?.closest<HTMLElement>(".terminal-panel");
+    const focused = panel?.dataset.terminalId;
+    if (focused && terminalActiveRef.current === focused &&
+        panel.dataset.terminalSource === source && (!id || focused === id))
+      focusTerminal(focused);
+  }
+  function reconnectTerminal(terminal: TerminalTab) {
+    const profile = [
+      ...(catalog?.hosts.map((host) => host.profile) || []),
+      ...sessions,
+      ...(settings?.profiles || []),
+    ].find((profile) => `sftp:${profile.id}` === terminal.source);
+    if (profile) void openSavedConnection(profile, terminal.id);
   }
   async function saveProfile(
     profile: SftpProfile,
@@ -2012,21 +2037,20 @@ export function App() {
       )
       .catch((e) => notify(String(e)));
   }
-  async function openSavedConnection(profile: SftpProfile) {
+  async function openSavedConnection(profile: SftpProfile, terminalId?: string) {
     const source = `sftp:${profile.id}`;
     const paneIndex = activeRef.current;
     if (connectingRef.current.has(profile.id)) return;
     const attempt = ++connectionAttempt.current[paneIndex];
-    const path = remoteHomes.current.get(source);
-    if (path) {
-      navigate({ source, path }, paneIndex);
-      return;
-    }
     const paneState = stateRef.current?.panes[paneIndex];
     const originalTab = paneState?.tabs.find(
       (tab) => tab.id === paneState.activeTab,
     );
     if (!originalTab) return;
+    const destination = {
+      pane: paneIndex,
+      path: originalTab.location.source === source ? originalTab.location.path : "",
+    };
     const stillAtOrigin = () => {
       const current = stateRef.current?.panes[paneIndex];
       const tab = current?.tabs.find((item) => item.id === originalTab.id);
@@ -2048,7 +2072,8 @@ export function App() {
       const next: Dialog = {
         kind: "connect",
         profile,
-        destination: { pane: paneIndex, path: "" },
+        destination,
+        navigateOnConnect: !terminalId,
         ...detail,
       };
       dialogRef.current = next;
@@ -2056,7 +2081,23 @@ export function App() {
     };
     connectingRef.current.add(profile.id);
     setConnecting(new Set(connectingRef.current));
+    if (terminalId) focusTerminal(terminalId);
     try {
+      const home = remoteHomes.current.get(source);
+      if (home) {
+        const status = await api.command<{ connected: boolean }>("ssh_status", {
+          source, probe: true,
+        });
+        if (status.connected) {
+          if (terminalId) restartTerminals(source, terminalId);
+          else if (stillAtOrigin()) {
+            navigate({ source, path: destination.path || home }, paneIndex);
+            setRefresh((value) => value + 1);
+          }
+          return;
+        }
+        remoteHomes.current.delete(source);
+      }
       const result = await api.command<{
         fingerprint: string;
         needsTrust: boolean;
@@ -2075,8 +2116,8 @@ export function App() {
           profile,
           result.fingerprint,
           result.path,
-          { pane: paneIndex, path: result.path },
-          stillAtOrigin(),
+          destination,
+          !terminalId && stillAtOrigin(),
         );
         if (result.forwardErrors.length)
           notify(`${t.forwarding}: ${result.forwardErrors.join("; ")}`);
@@ -2639,6 +2680,9 @@ export function App() {
               tabs={terminals}
               activeTab={terminal.id}
               focusRequest={terminalFocus?.id === terminal.id ? terminalFocus.request : null}
+              generation={terminal.generation || 0}
+              reconnecting={connecting.has(terminal.source.slice(5))}
+              onReconnect={() => reconnectTerminal(terminal)}
               onSelectTab={(id, focus = true) => {
                 terminalActiveRef.current = id;
                 setTerminalActive(id);
@@ -3055,7 +3099,7 @@ export function App() {
           t={t}
           onClose={closeDialog}
           onConnected={(profile, fingerprint, path, forwardErrors) => {
-            connected(profile, fingerprint, path, dialog.destination);
+            connected(profile, fingerprint, path, dialog.destination, dialog.navigateOnConnect);
             if (forwardErrors.length)
               notify(`${t.forwarding}: ${forwardErrors.join("; ")}`);
           }}

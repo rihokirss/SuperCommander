@@ -70,6 +70,68 @@ fn start() -> Server {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Requires local OpenSSH server and ssh-keygen"]
+async fn ssh_status_distinguishes_shell_exit_from_transport_loss_and_allows_reconnect() {
+    use std::sync::Arc;
+    let server = start();
+    let (probe, _) = remote::connect(&server.profile, "", None).await.unwrap();
+    let (_, connection) = remote::connect(&server.profile, "", Some(probe.fingerprint.clone()))
+        .await
+        .unwrap();
+    let connection = connection.unwrap();
+    assert!(connection.check_connection().await);
+    let forward = connection
+        .start_forward(0, "127.0.0.1".into(), 9)
+        .await
+        .unwrap();
+    let id = connection.open_terminal(Arc::new(|_| {})).await.unwrap();
+    assert!(connection.terminal_running(&id));
+    connection
+        .write_terminal(&id, b"exit\r".to_vec())
+        .await
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while connection.terminal_running(&id) {
+        assert!(Instant::now() < end, "Exited shell still reported running");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(connection.check_connection().await);
+    assert_eq!(connection.forwards()[0].id, forward.id);
+
+    let id = connection.open_terminal(Arc::new(|_| {})).await.unwrap();
+    // This shell belongs to the disposable sshd above. Kill only its per-
+    // connection server process, leaving the listener available for reconnect.
+    connection
+        .write_terminal(&id, b"kill -KILL \"$PPID\"\r".to_vec())
+        .await
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while connection.is_connected() {
+        assert!(
+            Instant::now() < end,
+            "Lost transport still reported connected"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(!connection.terminal_running(&id));
+    assert!(!connection.check_connection().await);
+    tokio::time::timeout(Duration::from_secs(4), connection.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(TcpListener::bind(("127.0.0.1", forward.local_port)).is_ok());
+
+    let (_, next) = remote::connect(&server.profile, "", Some(probe.fingerprint))
+        .await
+        .unwrap();
+    let next = next.unwrap();
+    assert!(next.check_connection().await);
+    let id = next.open_terminal(Arc::new(|_| {})).await.unwrap();
+    assert!(next.terminal_running(&id));
+    next.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires local OpenSSH server and ssh-keygen"]
 async fn reviewed_remote_rename_checks_contents_and_connection_before_claiming() {
     use commander_core::{rename, RenameRules};
     use std::sync::atomic::AtomicBool;
