@@ -61,6 +61,7 @@ export type Tab = {
 };
 export type PaneState = { tabs: Tab[]; activeTab: string };
 export type Settings = {
+  mardiq?: boolean;
   language: Language;
   theme: "dark" | "light" | "system";
   darkPalette?:

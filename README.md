@@ -6,11 +6,11 @@ Browse local drives, UNC paths, ZIP archives and SSH/SFTP servers. Work with fam
 
 ## Download
 
-The latest release is **[SuperCommander 0.4.10](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.10)**.
+The latest release is **[SuperCommander 0.4.11](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.11)**.
 
-- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.10/SuperCommander_0.4.10_x64-setup.exe) — recommended.
-- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.10/SuperCommander_0.4.10_x64_portable.exe) — requires WebView2.
-- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.10/SHA256SUMS.txt).
+- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.11/SuperCommander_0.4.11_x64-setup.exe) — recommended.
+- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.11/SuperCommander_0.4.11_x64_portable.exe) — requires WebView2.
+- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.11/SHA256SUMS.txt).
 
 ## Screenshots
 
@@ -80,7 +80,7 @@ npm run build:windows
 `cargo-xwin` downloads the Windows SDK and CRT. Outputs:
 
 - `target/x86_64-pc-windows-msvc/release/supercommander.exe`
-- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.10_x64-setup.exe`
+- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.11_x64-setup.exe`
 
 A successful cross-build does not replace testing the application on Windows.
 
@@ -237,6 +237,9 @@ Recovery view with fictional sample data (restoration is enabled in the desktop 
 ![Compact recovery and previous versions view](docs/screenshots/recovery.png)
 
 ### Viewer and quick editor
+
+Enable **Open Markdown in Mardiq (F3/F4)** in Settings to use Mardiq in a separate window for local, UNC, SFTP and ZIP Markdown files. Install [Mardiq](https://github.com/rihokirss/Mardiq/releases/latest) for the current Windows user or place its portable executable next to SuperCommander. F3 opens a reading view. F4 edits writable documents. F10 closes the window and returns to the pane or search results. The host resolves relative images and checks the original revision on every save. ZIP entries open read-only. The built-in viewer handles files outside the external editor's supported size or format.
+
 
 Text files open in a spacious viewer with line numbers, search and optional word wrap. Image and PDF previews are also available. F4 opens the built-in editor; ZIP contents remain read-only.
 

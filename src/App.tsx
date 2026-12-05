@@ -1014,10 +1014,7 @@ export function App() {
         disabled: !text,
         run: () => {
           if (one)
-            setDialog({
-              kind: "preview",
-              location: { ...location, path: one.path },
-            });
+            void openDocument({ ...location, path: one.path }, false);
         },
       },
       {
@@ -1028,10 +1025,7 @@ export function App() {
         disabled: !text || readOnly,
         run: () => {
           if (one)
-            setDialog({
-              kind: "edit",
-              location: { ...location, path: one.path },
-            });
+            void openDocument({ ...location, path: one.path }, true);
         },
       },
       {
@@ -1172,10 +1166,25 @@ export function App() {
     const s = snapshots.current[active];
     return s.focused || s.selected[0];
   }
+  async function tryMardiq(location: Location, edit: boolean, line = 1, column = 1, connection?: string | null) {
+    if (!api.desktop || !settings?.mardiq || !/\.(md|markdown)$/i.test(location.path)) return false;
+    try {
+      await api.command("launch_mardiq", { location, edit, line, column, connection });
+      setRefresh((n) => n + 1);
+      return true;
+    } catch (error) {
+      notify(String(error));
+      return "preview" as const;
+    }
+  }
+  async function openDocument(location: Location, edit: boolean) {
+    const handled = await tryMardiq(location, edit);
+    if (handled !== true) setDialog({ kind: edit && handled !== "preview" ? "edit" : "preview", location });
+  }
   function preview() {
     const e = selectedFile();
     if (e && !e.isDir && current)
-      setDialog({ kind: "preview", location: { ...current, path: e.path } });
+      void openDocument({ ...current, path: e.path }, false);
     else notify(t.selectFiles);
   }
   function open(entry: Entry, index: number) {
@@ -1207,7 +1216,7 @@ export function App() {
       notify(t.readOnly);
       return;
     }
-    setDialog({ kind: "edit", location: { ...current, path: entry.path } });
+    void openDocument({ ...current, path: entry.path }, true);
   }
   function newTextFile(folder = locationAt(active)) {
     if (!folder) return;
@@ -2907,7 +2916,7 @@ export function App() {
                 );
             }
             if (action === "view" || action === "edit") {
-              return;
+              return tryMardiq(location, action === "edit", hit.line || 1, hit.column || 1, connection);
             } else {
               const index = action === "other" ? 1 - active : active;
               const folder = {

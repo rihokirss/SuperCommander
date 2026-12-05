@@ -1,12 +1,13 @@
 [package]
 name = "supercommander"
-version = "0.4.10"
+version = "0.4.11"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 commander-core = { path = "../crates/core" }
 serde = { version = "1", features = ["derive"] }

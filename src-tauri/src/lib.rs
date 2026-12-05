@@ -16,6 +16,7 @@ use std::{
 };
 use tauri::{ipc::Channel, Emitter, Manager, State};
 
+mod mardiq;
 #[cfg(windows)]
 mod updates;
 #[cfg(windows)]
@@ -1432,6 +1433,7 @@ pub fn run() {
             finish_file_paste,
             cancel_file_cut,
             read_document,
+            mardiq::launch_mardiq,
             new_document,
             document_target,
             write_document,

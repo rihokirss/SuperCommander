@@ -772,6 +772,10 @@ export function SettingsDialog({
             />
           </label>
           <label className="setting-row">
+            <span>{settings.language === "et" ? "Ava Markdown Mardiqis (F3/F4)" : "Open Markdown in Mardiq (F3/F4)"}</span>
+            <input type="checkbox" checked={!!settings.mardiq} onChange={(e) => update({ mardiq: e.target.checked })} />
+          </label>
+          <label className="setting-row">
             <span>{t.hidden}</span>
             <input
               type="checkbox"

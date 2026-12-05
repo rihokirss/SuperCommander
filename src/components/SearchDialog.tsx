@@ -36,7 +36,7 @@ export function SearchDialog({
     hit: SearchHit,
     action: SearchAction,
     connection: string | null,
-  ) => Promise<void>;
+  ) => Promise<void | boolean | "preview">;
   destinations: SaveDestination[];
   onSaved: () => void;
 }) {
@@ -192,11 +192,12 @@ export function SearchDialog({
     }
     setOpening(true);
     try {
-      await onAction(hit, action, latest.current?.connection || null);
+      const handled = await onAction(hit, action, latest.current?.connection || null);
+      if (handled === true) return;
       if (alive.current && (action === "view" || action === "edit"))
         setDocument({
           hit,
-          mode: action,
+          mode: handled === "preview" ? "view" : action,
           connection: latest.current?.connection || null,
           line: hit.line || 1,
           column: hit.column || 1,
