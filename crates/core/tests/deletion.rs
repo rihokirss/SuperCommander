@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Barrier,
     },
     time::Duration,
 };
@@ -21,11 +21,17 @@ struct RaceFs {
     directory: bool,
     changed: AtomicBool,
     coarse: bool,
-    late_unlink: bool,
+    race: Race,
+    parallelism: usize,
+}
+enum Race {
+    Claim,
+    AddAfterUnlink,
+    FailUnlink(Barrier),
 }
 impl RaceFs {
     fn replace(&self, path: &str) -> anyhow::Result<()> {
-        if !self.late_unlink
+        if matches!(&self.race, Race::Claim)
             && Path::new(path) == self.root
             && !self.changed.swap(true, Ordering::Relaxed)
         {
@@ -95,9 +101,20 @@ impl FileSystem for RaceFs {
         self.replace(p)?;
         LocalFs.remove(p)
     }
+    fn deletion_parallelism(&self) -> usize {
+        self.parallelism
+    }
     fn remove_file(&self, p: &str) -> anyhow::Result<()> {
+        if p.ends_with(".delete-source") {
+            if let Race::FailUnlink(sibling) = &self.race {
+                sibling.wait();
+                if !self.changed.swap(true, Ordering::Relaxed) {
+                    anyhow::bail!("Injected failure in a batch");
+                }
+            }
+        }
         LocalFs.remove_file(p)?;
-        if self.late_unlink
+        if matches!(&self.race, Race::AddAfterUnlink)
             && p.ends_with(".delete-source")
             && !self.changed.swap(true, Ordering::Relaxed)
         {
@@ -157,7 +174,8 @@ fn a_late_child_at_the_delete_boundary_is_not_recursively_removed() {
         directory: true,
         changed: AtomicBool::new(false),
         coarse: false,
-        late_unlink: false,
+        race: Race::Claim,
+        parallelism: 1,
     });
     let sources = Arc::new(Sources::default());
     sources.insert("race".into(), source.clone());
@@ -183,7 +201,8 @@ fn a_replacement_with_matching_metadata_at_the_delete_boundary_is_restored() {
         directory: false,
         changed: AtomicBool::new(false),
         coarse: true,
-        late_unlink: false,
+        race: Race::Claim,
+        parallelism: 1,
     });
     let sources = Arc::new(Sources::default());
     sources.insert("race".into(), source.clone());
@@ -221,7 +240,8 @@ fn a_new_child_after_a_leaf_is_deleted_stops_directory_cleanup_and_restores_rema
         directory: true,
         changed: AtomicBool::new(false),
         coarse: false,
-        late_unlink: true,
+        race: Race::AddAfterUnlink,
+        parallelism: 1,
     });
     let sources = Arc::new(Sources::default());
     sources.insert("late".into(), source.clone());
@@ -235,4 +255,41 @@ fn a_new_child_after_a_leaf_is_deleted_stops_directory_cleanup_and_restores_rema
     assert!(!root.join("approved.txt").exists());
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn a_failed_parallel_unlink_restores_its_claim_and_stops_before_the_next_batch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("folder");
+    fs::create_dir(&root).unwrap();
+    for name in ["a", "b", "c", "d"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let sources = Arc::new(Sources::default());
+    sources.insert(
+        "batch".into(),
+        Arc::new(RaceFs {
+            root: root.clone(),
+            directory: true,
+            changed: AtomicBool::new(false),
+            coarse: false,
+            race: Race::FailUnlink(Barrier::new(2)),
+            parallelism: 2,
+        }),
+    );
+    let event = run(sources, "batch", &root, "local");
+    assert_eq!(event.state, "failed");
+    assert!(event
+        .errors
+        .join("\n")
+        .contains("Injected failure in a batch"));
+    let survivors: Vec<_> = fs::read_dir(&root).unwrap().map(Result::unwrap).collect();
+    assert_eq!(survivors.len(), 3);
+    for file in survivors {
+        assert_eq!(
+            fs::read_to_string(file.path()).unwrap(),
+            file.file_name().to_str().unwrap()
+        );
+    }
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 }

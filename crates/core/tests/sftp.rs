@@ -21,6 +21,9 @@ impl Drop for Server {
     }
 }
 fn start() -> Server {
+    start_with("internal-sftp", "")
+}
+fn start_with(subsystem: &str, extra_config: &str) -> Server {
     let directory = TempDir::new().unwrap();
     let host = directory.path().join("host");
     let key = directory.path().join("client");
@@ -37,7 +40,7 @@ fn start() -> Server {
     drop(listener);
     let username = std::env::var("USER").unwrap();
     let config = directory.path().join("sshd_config");
-    fs::write(&config,format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}/sshd.pid\nAuthorizedKeysFile {}.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nAllowUsers {username}\nSubsystem sftp internal-sftp\nLogLevel ERROR\nSetEnv HISTFILE={}/shell-history\n",host.display(),directory.path().display(),key.display(),directory.path().display())).unwrap();
+    fs::write(&config,format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}/sshd.pid\nAuthorizedKeysFile {}.pub\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nAllowUsers {username}\nSubsystem sftp {subsystem}\nLogLevel ERROR\nSetEnv HISTFILE={}/shell-history\n{extra_config}\n",host.display(),directory.path().display(),key.display(),directory.path().display())).unwrap();
     let child = Command::new("/usr/sbin/sshd")
         .arg("-D")
         .arg("-e")
@@ -66,6 +69,134 @@ fn start() -> Server {
             save_secret: false,
         },
     }
+}
+
+async fn delete_remote_folder(
+    server: &Server,
+    folder: &std::path::Path,
+) -> commander_core::JobEvent {
+    use commander_core::{
+        engine::Engine, filesystem::Sources, Conflict, JobRequest, Location, Operation,
+    };
+    use std::sync::{mpsc, Arc};
+
+    let (probe, _) = remote::connect(&server.profile, "", None).await.unwrap();
+    let (_, connection) = remote::connect(&server.profile, "", Some(probe.fingerprint))
+        .await
+        .unwrap();
+    let connection = connection.unwrap();
+    let path = folder.to_str().unwrap().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let value = "sftp:delete-test";
+        let sources = Arc::new(Sources::default());
+        let source_connection = connection.connection_id().map(str::to_owned);
+        sources.insert(value.into(), connection);
+        let (tx, rx) = mpsc::channel();
+        let engine = Engine::new(
+            sources,
+            Arc::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+        engine
+            .enqueue(JobRequest {
+                id: "delete-test".into(),
+                operation: Operation::Delete,
+                source: value.into(),
+                paths: vec![path],
+                destination: Location {
+                    source: "local".into(),
+                    path: "/".into(),
+                },
+                conflict: Conflict::Replace,
+                source_connection,
+                destination_connection: None,
+                source_bindings: None,
+            })
+            .unwrap();
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if matches!(event.state.as_str(), "completed" | "failed" | "cancelled") {
+                return event;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires local OpenSSH server and ssh-keygen"]
+async fn remote_folder_deletion_uses_the_shell_without_sftp_listing_or_reads() {
+    let server = start_with("internal-sftp -P opendir,read", "");
+    let parent = server._directory.path().join("quote' \\x $(literal)\n");
+    let folder = parent.join("directory");
+    let outside = parent.join("keep.txt");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(&outside, "keep outside the selected folder").unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
+    for index in 0..64 {
+        fs::write(folder.join("nested").join(index.to_string()), "remove").unwrap();
+    }
+
+    let event = delete_remote_folder(&server, &folder).await;
+    assert_eq!(event.state, "completed", "{:?}", event.errors);
+    assert_eq!(event.completed, 1);
+    assert!(!folder.exists());
+    assert_eq!(
+        fs::read_to_string(outside).unwrap(),
+        "keep outside the selected folder"
+    );
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires local OpenSSH server and ssh-keygen"]
+async fn remote_folder_deletion_falls_back_when_the_server_only_allows_sftp() {
+    let server = start_with("internal-sftp", "ForceCommand internal-sftp");
+    let folder = server._directory.path().join("directory");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/child"), "remove by SFTP").unwrap();
+
+    let event = delete_remote_folder(&server, &folder).await;
+    assert_eq!(event.state, "completed", "{:?}", event.errors);
+    assert_eq!(
+        event.total, 14,
+        "the SFTP fallback captured the file contents"
+    );
+    assert!(!folder.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires local OpenSSH server, ssh-keygen, and a non-root user"]
+async fn remote_folder_deletion_restores_remaining_data_if_the_server_cannot_remove_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = start_with("internal-sftp -P opendir,read", "");
+    let folder = server._directory.path().join("directory");
+    let nested = folder.join("protected");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("child"), "keep the remaining data").unwrap();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let event = delete_remote_folder(&server, &folder).await;
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(event.state, "failed");
+    assert!(event
+        .errors
+        .join("\n")
+        .contains("Server-side deletion exited"));
+    assert_eq!(
+        fs::read_to_string(nested.join("child")).unwrap(),
+        "keep the remaining data"
+    );
+    assert!(fs::read_dir(server._directory.path())
+        .unwrap()
+        .all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".supercommander-")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

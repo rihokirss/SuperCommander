@@ -126,7 +126,7 @@ fn payload_kind(name: &str) -> Option<&str> {
 pub fn inspect(fs: &dyn FileSystem, key: &str) -> Result<Item> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let folder = crate::rename::parent(key);
+    let folder = fs.parent(key);
     let name = key
         .rsplit(['/', '\\'])
         .next()
@@ -162,8 +162,7 @@ pub fn inspect(fs: &dyn FileSystem, key: &str) -> Result<Item> {
             if record.version != 1
                 || record.kind != kind
                 || basename(&record.preserved) != payload_name
-                || crate::rename::parent(&record.original)
-                    != crate::rename::parent(&record.preserved)
+                || fs.parent(&record.original) != fs.parent(&record.preserved)
                 || record.original.contains('\0')
                 || record.preserved.contains('\0')
             {
@@ -760,7 +759,7 @@ impl<'a> Claim<'a> {
         checksum: Option<&str>,
     ) -> Result<Self> {
         let preserved = fs.join(
-            &crate::rename::parent(path),
+            &fs.parent(path),
             &format!(".supercommander-{}.{kind}", uuid::Uuid::new_v4()),
         );
         let journal = format!("{preserved}.recovery.json");
@@ -776,10 +775,13 @@ impl<'a> Claim<'a> {
                 .map(|t| t.as_secs()),
             checksum: checksum.map(str::to_owned),
         };
+        // Serialize before opening the journal so SFTP sends the record in one
+        // buffered write instead of a separate write for each JSON fragment.
+        let mut data = serde_json::to_vec_pretty(&record)?;
+        data.push(b'\n');
         let mut writer = fs.private_writer(&journal)?;
         let written = (|| -> Result<()> {
-            serde_json::to_writer_pretty(&mut writer, &record)?;
-            writer.write_all(b"\n")?;
+            writer.write_all(&data)?;
             writer.flush()?;
             Ok(())
         })();

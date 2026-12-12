@@ -272,6 +272,8 @@ const en = {
     "These files will be permanently deleted. This cannot be undone.",
   trashHint: "You can restore these files from the Windows Recycle Bin.",
   remoteDelete: "Remote files are permanently deleted.",
+  remoteFolderDelete:
+    "Remote folders are permanently deleted. Server-side deletion also removes files added after confirmation.",
   conflict: "A file with this name already exists",
   replace: "Replace",
   skip: "Skip",
@@ -794,6 +796,8 @@ const et: Dictionary = {
     "Need failid kustutatakse jäädavalt. Toimingut ei saa tagasi võtta.",
   trashHint: "Faile saab taastada Windowsi prügikastist.",
   remoteDelete: "Kaugserveri failid kustutatakse jäädavalt.",
+  remoteFolderDelete:
+    "Kaugserveri kaustad kustutatakse jäädavalt. Serveripoolne kustutus eemaldab ka pärast kinnitamist lisandunud failid.",
   conflict: "Selle nimega fail on juba olemas",
   replace: "Asenda",
   skip: "Jäta vahele",

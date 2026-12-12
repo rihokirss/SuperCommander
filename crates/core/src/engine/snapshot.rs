@@ -1,5 +1,5 @@
 //! Disk-backed source versions captured when a job is accepted, before it waits.
-use super::ContextJob;
+use super::{check_cancelled, ContextJob};
 use crate::{filesystem::FileSystem, properties, Entry};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ pub(super) struct Node {
     revision: String,
     fingerprint: Option<(String, String)>,
     pub digest: Option<String>,
+    server_tree: bool,
     children: Option<String>,
     regular: bool,
     portable: String,
@@ -35,12 +36,12 @@ fn children(entries: &[Entry]) -> String {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-fn list(fs: &dyn FileSystem, path: &str, ctx: &ContextJob) -> Result<Vec<Entry>> {
+fn list(fs: &dyn FileSystem, path: &str, cancel: &AtomicBool) -> Result<Vec<Entry>> {
     let stop = AtomicBool::new(false);
     let mut entries = Vec::new();
     let mut failure = None;
     fs.visit_entries(path, &stop, &mut |entry| {
-        if let Err(error) = ctx.check().and_then(|_| entry.map(|e| entries.push(e))) {
+        if let Err(error) = check_cancelled(cancel).and_then(|_| entry.map(|e| entries.push(e))) {
             failure = Some(error);
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -51,6 +52,10 @@ fn list(fs: &dyn FileSystem, path: &str, ctx: &ContextJob) -> Result<Vec<Entry>>
     Ok(entries)
 }
 impl Node {
+    pub fn server_tree_path(&self) -> Option<&str> {
+        self.canonical.as_deref().filter(|_| self.server_tree)
+    }
+
     pub fn validate(&self, fs: &dyn FileSystem, ctx: &ContextJob, contents: bool) -> Result<()> {
         ctx.check()?;
         let path = &self.entry.path;
@@ -87,7 +92,7 @@ impl Node {
                 }
             }
             if let Some(expected) = &self.children {
-                if &children(&list(fs, path, ctx)?) != expected {
+                if &children(&list(fs, path, &ctx.control.cancel)?) != expected {
                     bail!("Source folder changed after queuing: {path}");
                 }
             }
@@ -105,10 +110,10 @@ impl Node {
         &self,
         fs: &dyn FileSystem,
         path: &str,
-        ctx: &ContextJob,
+        cancel: &AtomicBool,
         contents: bool,
     ) -> Result<()> {
-        ctx.check()?;
+        check_cancelled(cancel)?;
         if !self.same_object(fs, path)?
             || crate::recovery::metadata_signature(fs.properties(path)?)? != self.portable
             || !self.entry.is_dir
@@ -121,7 +126,7 @@ impl Node {
             );
         }
         if let Some(expected) = &self.children {
-            if children(&list(fs, path, ctx)?) != *expected {
+            if children(&list(fs, path, cancel)?) != *expected {
                 bail!(
                     "Claimed folder contents changed; remaining data preserved: {}",
                     self.entry.path
@@ -130,7 +135,7 @@ impl Node {
         }
         if contents {
             if let Some(expected) = &self.digest {
-                if crate::comparison::hash(fs, path, &ctx.control.cancel, |_| {})? != *expected {
+                if crate::comparison::hash(fs, path, cancel, |_| {})? != *expected {
                     bail!(
                         "Claimed source contents changed; remaining data preserved: {}",
                         self.entry.path
@@ -150,13 +155,14 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub fn capture(fs: &dyn FileSystem, paths: &[String], ctx: &mut ContextJob) -> Result<Self> {
-        Self::capture_bound(fs, paths, ctx, None)
+        Self::capture_bound(fs, paths, ctx, None, false)
     }
     pub fn capture_bound(
         fs: &dyn FileSystem,
         paths: &[String],
         ctx: &mut ContextJob,
         bindings: Option<&[crate::clipboard::Binding]>,
+        allow_server_tree: bool,
     ) -> Result<Self> {
         if bindings.is_some_and(|bindings| bindings.len() != paths.len()) {
             bail!("Invalid clipboard source bindings");
@@ -164,6 +170,7 @@ impl Snapshot {
         let mut output = BufWriter::new(tempfile::tempfile()?);
         let mut roots = Vec::new();
         let mut last = Instant::now();
+        let mut server_tree_support = None;
         for (index, path) in paths.iter().enumerate() {
             ctx.check()?;
             roots.push(output.stream_position()?);
@@ -173,8 +180,11 @@ impl Snapshot {
                 &mut output,
                 ctx,
                 &mut last,
-                0,
-                bindings.and_then(|bindings| bindings.get(index)),
+                CaptureScope {
+                    depth: 0,
+                    binding: bindings.and_then(|bindings| bindings.get(index)),
+                    server_tree_support: allow_server_tree.then_some(&mut server_tree_support),
+                },
             )?;
         }
         output.flush()?;
@@ -268,42 +278,63 @@ impl Snapshot {
         Ok(())
     }
 }
+struct CaptureScope<'a> {
+    depth: usize,
+    binding: Option<&'a crate::clipboard::Binding>,
+    server_tree_support: Option<&'a mut Option<bool>>,
+}
+
 fn capture(
     fs: &dyn FileSystem,
     path: &str,
     output: &mut BufWriter<File>,
     ctx: &mut ContextJob,
     last: &mut Instant,
-    depth: usize,
-    binding: Option<&crate::clipboard::Binding>,
+    scope: CaptureScope<'_>,
 ) -> Result<()> {
     ctx.check()?;
-    if depth > 256 {
+    if scope.depth > 256 {
         bail!("Directory nesting exceeds 256 levels");
     }
     let fingerprint = fs.fingerprint(path)?;
     let info = properties::get(fs, path)?;
-    let entries = if info.file.is_dir && !info.file.is_symlink {
-        Some(list(fs, path, ctx)?)
+    let directory = info.file.is_dir && !info.file.is_symlink;
+    let server_tree = directory
+        && scope.server_tree_support.is_some_and(|supported| {
+            *supported.get_or_insert_with(|| fs.supports_tree_removal(&ctx.control.cancel))
+        });
+    ctx.check()?;
+    let entries = if directory && !server_tree {
+        Some(list(fs, path, &ctx.control.cancel)?)
     } else {
         None
     };
+    let canonical = if info.file.is_symlink {
+        None
+    } else {
+        Some(fs.canonical_path(path)?)
+    };
+    if server_tree {
+        use crate::filesystem::is_non_root_posix_path;
+        anyhow::ensure!(
+            is_non_root_posix_path(path)
+                && canonical.as_deref().is_some_and(is_non_root_posix_path),
+            "Refusing to delete an ambiguous or root path: {path}"
+        );
+    }
     let mut node = Node {
         portable: crate::recovery::metadata_signature(info.clone())?,
         regular: !info.file.is_dir && !info.file.is_symlink && fs.regular_file(path)?,
-        canonical: if info.file.is_symlink {
-            None
-        } else {
-            Some(fs.canonical_path(path)?)
-        },
+        canonical,
         revision: info.revision,
         fingerprint,
         children: entries.as_ref().map(|v| children(v)),
         entry: info.file,
         digest: None,
+        server_tree,
     };
     ctx.event.current = path.into();
-    if let Some(binding) = binding {
+    if let Some(binding) = scope.binding {
         binding.check_metadata(
             &node.entry,
             node.canonical.as_deref(),
@@ -348,7 +379,7 @@ fn capture(
         }
     }
     node.validate(fs, ctx, false)?;
-    if let Some(binding) = binding {
+    if let Some(binding) = scope.binding {
         binding.check_digest(
             if node.entry.is_dir {
                 node.children.as_deref()
@@ -366,7 +397,18 @@ fn capture(
     }
     if let Some(entries) = entries {
         for entry in entries {
-            capture(fs, &entry.path, output, ctx, last, depth + 1, None)?;
+            capture(
+                fs,
+                &entry.path,
+                output,
+                ctx,
+                last,
+                CaptureScope {
+                    depth: scope.depth + 1,
+                    binding: None,
+                    server_tree_support: None,
+                },
+            )?;
         }
         output.write_all(b"null\n")?;
     }

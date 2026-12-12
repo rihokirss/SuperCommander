@@ -355,6 +355,9 @@ impl Engine {
                     &request.paths,
                     &mut inspection,
                     request.source_bindings.as_deref(),
+                    request.operation == Operation::Delete
+                        && !stop_on_error
+                        && request.source_bindings.is_none(),
                 )?;
                 snapshot.destination = binding;
                 if matches!(
@@ -411,6 +414,12 @@ struct CopyExpectation {
     source: String,
     target: Option<String>,
 }
+fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Cancelled");
+    }
+    Ok(())
+}
 impl ContextJob {
     fn emit(&self) {
         let mut event = self.event.clone();
@@ -425,10 +434,7 @@ impl ContextJob {
         }
     }
     fn check(&self) -> Result<()> {
-        if self.control.cancel.load(Ordering::Relaxed) {
-            bail!("Cancelled");
-        }
-        Ok(())
+        check_cancelled(&self.control.cancel)
     }
     fn progress(&mut self, n: u64, path: &str) {
         self.event.bytes += n;

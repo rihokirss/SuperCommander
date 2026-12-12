@@ -13,6 +13,19 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+pub enum TreeRemoval {
+    Removed,
+    Stopped(anyhow::Error),
+    /// The server may still be using the private path.
+    Unconfirmed(anyhow::Error),
+}
+
+pub(crate) fn is_non_root_posix_path(path: &str) -> bool {
+    path.strip_prefix('/').is_some_and(|tail| {
+        !tail.contains('\0') && tail.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    })
+}
+
 pub trait FileSystem: Send + Sync {
     fn list(&self, path: &str) -> Result<Vec<Entry>>;
     fn stream(&self, path: &str, send: &dyn Fn(Listing)) -> Result<()> {
@@ -83,6 +96,17 @@ pub trait FileSystem: Send + Sync {
         bail!("This filesystem does not support publishing new files safely")
     }
     fn remove(&self, path: &str) -> Result<()>;
+    fn supports_tree_removal(&self, _cancel: &AtomicBool) -> bool {
+        false
+    }
+    /// Remove a directory that has already been moved to a private recovery path.
+    fn remove_claimed_tree(&self, _path: &str, _cancel: &AtomicBool) -> TreeRemoval {
+        TreeRemoval::Stopped(anyhow::anyhow!("Server-side deletion is unavailable"))
+    }
+    /// Maximum number of independent sibling leaves to delete at once.
+    fn deletion_parallelism(&self) -> usize {
+        1
+    }
     /// Transfer cleanup must never recursively delete a path that may now
     /// contain the destination or a file created by another process.
     fn remove_file(&self, _path: &str) -> Result<()> {
@@ -102,6 +126,9 @@ pub trait FileSystem: Send + Sync {
         self.remove_file(path)
     }
     fn join(&self, parent: &str, name: &str) -> String;
+    fn parent(&self, path: &str) -> String {
+        crate::rename::parent(path)
+    }
     fn exists(&self, path: &str) -> Result<bool> {
         match self.stat(path) {
             Ok(_) => Ok(true),

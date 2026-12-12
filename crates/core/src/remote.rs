@@ -1,4 +1,7 @@
-use crate::{filesystem::FileSystem, Entry, SftpProfile};
+use crate::{
+    filesystem::{is_non_root_posix_path, FileSystem, TreeRemoval},
+    Entry, SftpProfile,
+};
 use anyhow::{bail, Context, Result};
 use russh::{
     client,
@@ -12,13 +15,30 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     runtime::Handle,
 };
+
+const TREE_REMOVAL_COMMAND: &str = r#"exec sh -c '
+    target="$(cat)" || exit 1
+    case "$target" in
+        /*/) target="${target%/}" ;;
+        *) exit 1 ;;
+    esac
+    parent="${target%/*}"
+    cd -P "${parent:-/}" || exit 1
+    name="./${target##*/}"
+    [ -d "$name" ] && [ ! -L "$name" ] &&
+        [ -f "$name.recovery.json" ] && [ ! -L "$name.recovery.json" ] || exit 1
+    exec rm -r -- "$name"
+' "#;
 
 struct Verify {
     expected: Option<String>,
@@ -216,6 +236,138 @@ struct Forward {
     error: Arc<Mutex<Option<String>>>,
 }
 impl RemoteFs {
+    async fn open_exec(&self, command: &str) -> Result<russh::Channel<client::Msg>> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut channel = self._ssh.channel_open_session().await?;
+            channel.exec(true, command).await?;
+            while let Some(message) = channel.wait().await {
+                match message {
+                    russh::ChannelMsg::Success => return Ok(channel),
+                    russh::ChannelMsg::Failure | russh::ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            bail!("The SSH server denied command execution")
+        })
+        .await
+        .context("SSH command request timed out")?
+    }
+
+    async fn probe_tree_removal(&self) -> Result<bool> {
+        const MARKER: &[u8] = b"SC_TREE_DELETE_1";
+        let mut channel = self
+            .open_exec("exec sh -c 'command -v rm >/dev/null && printf SC_TREE_DELETE_1'")
+            .await?;
+        channel.eof().await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut output = Vec::new();
+            while let Some(message) = channel.wait().await {
+                match message {
+                    russh::ChannelMsg::Data { data } if output.len() + data.len() <= 4096 => {
+                        output.extend_from_slice(&data);
+                    }
+                    russh::ChannelMsg::ExitStatus { exit_status } => {
+                        return Ok(exit_status == 0 && output.ends_with(MARKER));
+                    }
+                    russh::ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            Ok(false)
+        })
+        .await
+        .context("SSH command probe timed out")?
+    }
+
+    async fn delete_tree(&self, path: &str, cancel: &AtomicBool) -> TreeRemoval {
+        let mut channel = match self.open_exec(TREE_REMOVAL_COMMAND).await {
+            Ok(channel) => channel,
+            Err(error) => return TreeRemoval::Stopped(error),
+        };
+        if cancel.load(Ordering::Relaxed) {
+            let _ = channel.close().await;
+            return TreeRemoval::Stopped(anyhow::anyhow!("Cancelled"));
+        }
+
+        // The trailing slash preserves newlines in the path through command
+        // substitution. Path bytes go over stdin, never into shell syntax.
+        let sent = tokio::time::timeout(Duration::from_secs(5), async {
+            channel.data_bytes(format!("{path}/").into_bytes()).await?;
+            channel.eof().await
+        })
+        .await;
+        if !matches!(sent, Ok(Ok(()))) {
+            let _ = channel.close().await;
+            return TreeRemoval::Unconfirmed(anyhow::anyhow!(
+                "Could not finish sending the SSH deletion request"
+            ));
+        }
+
+        let mut timer = tokio::time::interval(Duration::from_millis(100));
+        let mut interrupted = None;
+        let mut stderr = Vec::new();
+        let result = loop {
+            tokio::select! {
+                message = channel.wait() => match message {
+                    Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
+                        stderr.extend(data.iter().take(4096 - stderr.len()));
+                    }
+                    Some(russh::ChannelMsg::ExitStatus { exit_status: 0 }) => break Ok(()),
+                    Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                        let details = String::from_utf8_lossy(&stderr);
+                        break Err(TreeRemoval::Stopped(anyhow::anyhow!(
+                            "Server-side deletion exited with status {exit_status}: {}",
+                            details.trim()
+                        )));
+                    }
+                    Some(russh::ChannelMsg::ExitSignal { .. }) if interrupted.is_some() => {
+                        break Err(TreeRemoval::Stopped(anyhow::anyhow!("Cancelled")));
+                    }
+                    Some(russh::ChannelMsg::ExitSignal { signal_name, .. }) => {
+                        break Err(TreeRemoval::Stopped(anyhow::anyhow!(
+                            "Server-side deletion stopped with signal {signal_name:?}"
+                        )));
+                    }
+                    Some(russh::ChannelMsg::Close) | None => {
+                        break Err(TreeRemoval::Unconfirmed(anyhow::anyhow!(
+                            "SSH closed before the deletion result was confirmed"
+                        )));
+                    }
+                    _ => {}
+                },
+                _ = timer.tick() => {
+                    if let Some(deadline) = interrupted {
+                        if tokio::time::Instant::now() >= deadline {
+                            break Err(TreeRemoval::Unconfirmed(anyhow::anyhow!(
+                                "The SSH server did not confirm that deletion stopped"
+                            )));
+                        }
+                    } else if cancel.load(Ordering::Relaxed) {
+                        interrupted = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1), channel.signal(russh::Sig::TERM)
+                        ).await;
+                    }
+                }
+            }
+        };
+        let _ = channel.close().await;
+        if let Err(outcome) = result {
+            return outcome;
+        }
+        match self.sftp.symlink_metadata(path).await {
+            Err(russh_sftp::client::error::Error::Status(status))
+                if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
+            {
+                TreeRemoval::Removed
+            }
+            Ok(_) => TreeRemoval::Stopped(anyhow::anyhow!(
+                "The server reported success but the claimed directory is still present"
+            )),
+            Err(error) => TreeRemoval::Unconfirmed(error.into()),
+        }
+    }
+
     pub fn profile(&self) -> &SftpProfile {
         &self.profile
     }
@@ -839,6 +991,28 @@ impl FileSystem for RemoteFs {
         self.runtime.block_on(self.sftp.remove_file(path))?;
         Ok(())
     }
+    fn supports_tree_removal(&self, cancel: &AtomicBool) -> bool {
+        !cancel.load(Ordering::Relaxed)
+            && self
+                .runtime
+                .block_on(self.probe_tree_removal())
+                .unwrap_or(false)
+    }
+    fn remove_claimed_tree(&self, path: &str, cancel: &AtomicBool) -> TreeRemoval {
+        let valid_name = path
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.strip_prefix(".supercommander-"))
+            .and_then(|name| name.strip_suffix(".delete-directory"))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+        if !valid_name || !is_non_root_posix_path(path) {
+            return TreeRemoval::Stopped(anyhow::anyhow!("Invalid claimed SSH deletion path"));
+        }
+        self.runtime.block_on(self.delete_tree(path, cancel))
+    }
+    fn deletion_parallelism(&self) -> usize {
+        8
+    }
     fn remove_empty_dir(&self, path: &str) -> Result<()> {
         self.runtime.block_on(self.sftp.remove_dir(path))?;
         Ok(())
@@ -867,5 +1041,14 @@ impl FileSystem for RemoteFs {
     }
     fn join(&self, parent: &str, name: &str) -> String {
         format!("{}/{name}", parent.trim_end_matches('/'))
+    }
+    fn parent(&self, path: &str) -> String {
+        path.trim_end_matches('/')
+            .rsplit_once('/')
+            .map_or(
+                "/",
+                |(parent, _)| if parent.is_empty() { "/" } else { parent },
+            )
+            .into()
     }
 }

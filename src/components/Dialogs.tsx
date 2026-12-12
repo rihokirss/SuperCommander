@@ -120,7 +120,9 @@ export function ActionDialog({
               {data.operation === "delete"
                 ? data.source.source === "local"
                   ? t.irreversible
-                  : t.remoteDelete
+                  : data.entries.some((entry) => entry.isDir && !entry.isSymlink)
+                    ? t.remoteFolderDelete
+                    : t.remoteDelete
                 : t.trashHint}
             </p>
           </div>

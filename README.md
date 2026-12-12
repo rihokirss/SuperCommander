@@ -6,11 +6,11 @@ Browse local drives, UNC paths, ZIP archives and SSH/SFTP servers. Work with fam
 
 ## Download
 
-The latest release is **[SuperCommander 0.4.11](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.11)**.
+The latest release is **[SuperCommander 0.4.12](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.12)**.
 
-- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.11/SuperCommander_0.4.11_x64-setup.exe) — recommended.
-- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.11/SuperCommander_0.4.11_x64_portable.exe) — requires WebView2.
-- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.11/SHA256SUMS.txt).
+- [Windows x64 installer](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.12/SuperCommander_0.4.12_x64-setup.exe) — recommended.
+- [Portable Windows x64 executable](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.12/SuperCommander_0.4.12_x64_portable.exe) — requires WebView2.
+- [SHA-256 checksums](https://github.com/rihokirss/SuperCommander/releases/download/v0.4.12/SHA256SUMS.txt).
 
 ## Screenshots
 
@@ -80,7 +80,7 @@ npm run build:windows
 `cargo-xwin` downloads the Windows SDK and CRT. Outputs:
 
 - `target/x86_64-pc-windows-msvc/release/supercommander.exe`
-- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.11_x64-setup.exe`
+- `target/x86_64-pc-windows-msvc/release/bundle/nsis/SuperCommander_0.4.12_x64-setup.exe`
 
 A successful cross-build does not replace testing the application on Windows.
 
@@ -349,7 +349,7 @@ Before temporarily renaming any original, the app writes a sibling `.recovery.js
 
 Copies preserve modification times and supported permissions; newly created directories receive their source metadata after their contents finish. Copy/move staging files and recovery records start with owner-only POSIX permissions on Unix/SFTP backends; Windows uses the destination directory's ACL. Windows copies also preserve hidden/read-only flags. Protected Windows sources must have their read-only attribute cleared before moving, and read-only destinations are not replaced. Ownership, ACLs and alternate data streams are not cloned.
 
-Permanent deletion uses the captured selection and privately claims each file or directory before removing it. It unlinks checked files and removes only empty directories, rather than handing a live tree to recursive removal. Cancellation and errors restore the remaining claimed data where possible; already deleted files stay deleted. Newly appeared children stop directory cleanup. A disconnected destination in the other pane does not prevent deletion from the active source.
+Permanent deletion through an SSH shell privately claims each selected folder and removes its entire tree on the server, including files added after confirmation. The queue checks the folder itself before claiming it. Local deletion and SFTP-only connections use a captured list of entries and remove only checked files and empty directories. Newly appeared children stop that cleanup. Cancellation and errors restore remaining claimed data where possible. If the SSH command result is unknown, the recovery record remains beside the claimed folder. A disconnected destination in the other pane does not prevent deletion from the active source.
 
 Recursive searches and copies do not follow symbolic links or Windows junctions. ZIP extraction validates paths and prevents escapes through symbolic links. Extract an archive instead of copying an individual file larger than 128 MiB from the ZIP browser.
 
