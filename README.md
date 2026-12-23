@@ -4,6 +4,8 @@ A modern dual-pane file manager for Windows, inspired by Midnight Commander. Bui
 
 Browse local drives, UNC paths, ZIP archives and SSH/SFTP servers. Work with familiar keyboard shortcuts, edit files directly, open the server's shell, and keep SSH connections and port forwards in your existing OpenSSH config.
 
+For Markdown files, you can [configure F3 and F4](#viewer-and-quick-editor) to open [Mardiq](https://github.com/rihokirss/Mardiq), a Markdown reader and editor for Windows.
+
 ## Download
 
 The latest release is **[SuperCommander 0.4.12](https://github.com/rihokirss/SuperCommander/releases/tag/v0.4.12)**.
